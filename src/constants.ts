@@ -8,6 +8,8 @@ export const GRANT_TYPE_REFRESH_TOKEN = 'refresh_token';
 export const GRANT_TYPE_CLIENT_CREDENTIALS = 'client_credentials';
 export const GRANT_TYPE_TOKEN_EXCHANGE =
   'urn:ietf:params:oauth:grant-type:token-exchange';
+// OpenID CIBA (human approval), poll mode — server-side only.
+export const GRANT_TYPE_CIBA = 'urn:openid:params:grant-type:ciba';
 
 // RFC 8693 token-type URNs for subject_token_type / actor_token_type.
 export const TOKEN_TYPE_ACCESS_TOKEN =

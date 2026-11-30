@@ -951,6 +951,9 @@ export interface Client {
   description: string | null;
   allowed_scopes: string[];
   is_active: boolean;
+  // "poll" when the client may use CIBA (human approval), null otherwise.
+  // Authorizer 2.5.0+.
+  backchannel_token_delivery_mode?: string | null;
   created_at: number | null;
   updated_at: number | null;
 }
@@ -974,6 +977,9 @@ export interface CreateClientRequest {
   description?: string | null;
   // allowed_scopes must contain at least one non-empty scope after trimming.
   allowed_scopes: string[];
+  // "poll" lets the client use CIBA (human approval); omit to leave it off.
+  // Authorizer 2.5.0+.
+  backchannel_token_delivery_mode?: string | null;
 }
 
 // UpdateClientRequest updates an existing client. allowed_scopes, when
@@ -984,6 +990,9 @@ export interface UpdateClientRequest {
   description?: string | null;
   allowed_scopes?: string[] | null;
   is_active?: boolean | null;
+  // "poll" enables CIBA, "" disables it, omitted leaves it unchanged.
+  // Authorizer 2.5.0+.
+  backchannel_token_delivery_mode?: string | null;
 }
 
 // ClientRequest targets a single client by id (get / delete / rotate secret).
@@ -1485,4 +1494,72 @@ export interface ListOrgDomainsRequest {
 // DeleteOrgDomainRequest removes a verified domain (keyed by domain alone).
 export interface DeleteOrgDomainRequest {
   domain: string;
+}
+
+// --- OpenID CIBA: human approval for agent actions (Authorizer 2.5.0+) ---
+// SERVER-SIDE ONLY: these calls authenticate the agent's service account.
+
+// ApprovalCredentials authenticate the agent (a service account registered
+// for CIBA) — a client secret, or an RFC 7523 client assertion.
+export interface ApprovalCredentials {
+  client_secret?: string;
+  client_assertion?: string;
+  client_assertion_type?: string;
+}
+
+// ApprovalRequest asks a user to approve one action.
+export interface ApprovalRequest extends ApprovalCredentials {
+  // Must include "openid".
+  scope: string;
+  // Exactly one of login_hint (the user's id) or id_token_hint.
+  login_hint?: string;
+  id_token_hint?: string;
+  // Shown to the user as the agent's own words; up to 64 characters.
+  binding_message: string;
+  // The one API the token is for (its aud). Never Authorizer itself.
+  resource: string;
+  // RFC 9396 authorization details; types must be enabled on the server.
+  authorization_details?: Array<Record<string, unknown>>;
+  // Seconds; may only shorten the request.
+  requested_expiry?: number;
+}
+
+// ApprovalRequestResponse is the backchannel endpoint's answer.
+export interface ApprovalRequestResponse {
+  auth_req_id: string;
+  expires_in: number;
+  interval: number;
+}
+
+// ApprovalTokens are issued once the user approves.
+export interface ApprovalTokens {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  id_token: string;
+  scope: string;
+  authorization_details?: Array<Record<string, unknown>>;
+}
+
+// ApprovalStatus is the state of a request after one poll.
+export type ApprovalStatus =
+  | 'pending'
+  | 'slow_down'
+  | 'approved'
+  | 'denied'
+  | 'expired';
+
+// ApprovalPollResult is one poll's outcome; tokens are set when approved.
+export interface ApprovalPollResult {
+  status: ApprovalStatus;
+  tokens?: ApprovalTokens;
+}
+
+// RequireApprovalOptions tune requireApproval's polling.
+export interface RequireApprovalOptions {
+  // Stops polling (the result is an error).
+  signal?: AbortSignal;
+  // Called once the request is accepted, e.g. to tell your user to check
+  // their email.
+  onRequested?: (res: ApprovalRequestResponse) => void;
 }

@@ -20,7 +20,7 @@ const emailTemplateFragment =
 const auditLogFragment =
   'id actor_id actor_type actor_email action resource_type resource_id ip_address user_agent metadata created_at';
 const clientFragment =
-  'id client_id name description allowed_scopes is_active created_at updated_at';
+  'id client_id name description allowed_scopes is_active backchannel_token_delivery_mode created_at updated_at';
 const trustedIssuerFragment =
   'id service_account_id name issuer_url key_source_type jwks_url expected_aud subject_claim allowed_subjects issuer_type is_active spiffe_refresh_hint_seconds created_at updated_at';
 const organizationFragment =

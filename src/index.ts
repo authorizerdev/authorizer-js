@@ -2,6 +2,7 @@
 import crossFetch from 'cross-fetch';
 import {
   DEFAULT_AUTHORIZE_TIMEOUT_IN_SECONDS,
+  GRANT_TYPE_CIBA,
   GRANT_TYPE_TOKEN_EXCHANGE,
 } from './constants';
 import * as Types from './types';
@@ -65,9 +66,12 @@ export {
   MFA_GATE_PARAM,
 } from './mfaRedirect';
 export type { MfaRedirectParams } from './mfaRedirect';
+export { checkApprovedAction } from './ciba';
+export type { ExpectedApprovedAction, ApprovedActionCheck } from './ciba';
 export {
   CLIENT_ASSERTION_TYPE_JWT_BEARER,
   GRANT_TYPE_AUTHORIZATION_CODE,
+  GRANT_TYPE_CIBA,
   GRANT_TYPE_CLIENT_CREDENTIALS,
   GRANT_TYPE_REFRESH_TOKEN,
   GRANT_TYPE_TOKEN_EXCHANGE,
@@ -522,6 +526,166 @@ export class Authorizer {
     } catch (err) {
       return this.errorResponse(err);
     }
+  };
+
+  // --- OpenID CIBA: human approval for agent actions (Authorizer 2.5.0+) ---
+  // SERVER-SIDE ONLY. The client (config.clientID) is the agent's service
+  // account, registered for CIBA.
+
+  // cibaPost sends a client-authenticated form POST and returns the status
+  // and decoded body, keeping the OAuth error code (polling depends on it).
+  private cibaPost = async (
+    path: string,
+    params: Record<string, string>,
+  ): Promise<{ status: number; body: Record<string, any> }> => {
+    const fetcher = getFetcher();
+    const res = await fetcher(`${this.config.authorizerURL}${path}`, {
+      method: 'POST',
+      body: new URLSearchParams({
+        client_id: this.config.clientID || '',
+        ...params,
+      }).toString(),
+      headers: {
+        ...this.config.extraHeaders,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+    });
+    const text = await res.text();
+    let body: Record<string, any> = {};
+    if (text) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = { error: `HTTP ${res.status}` };
+      }
+    }
+    return { status: res.status, body };
+  };
+
+  private cibaCredentials = (
+    c: Types.ApprovalCredentials,
+  ): Record<string, string> => {
+    const out: Record<string, string> = {};
+    if (c.client_secret) out.client_secret = c.client_secret;
+    if (c.client_assertion) out.client_assertion = c.client_assertion;
+    if (c.client_assertion_type)
+      out.client_assertion_type = c.client_assertion_type;
+    return out;
+  };
+
+  /**
+   * Ask a user to approve one action (CIBA backchannel request). The user is
+   * sent a link to Authorizer's approval page; poll with `pollApproval`, or
+   * use `requireApproval` to do both.
+   */
+  requestApproval = async (
+    data: Types.ApprovalRequest,
+  ): Promise<Types.ApiResponse<Types.ApprovalRequestResponse>> => {
+    if (!data.login_hint === !data.id_token_hint)
+      return this.errorResponse([
+        new Error('Exactly one of login_hint or id_token_hint is required'),
+      ]);
+    const params: Record<string, string> = {
+      ...this.cibaCredentials(data),
+      scope: data.scope,
+      binding_message: data.binding_message,
+      resource: data.resource,
+    };
+    if (data.login_hint) params.login_hint = data.login_hint;
+    if (data.id_token_hint) params.id_token_hint = data.id_token_hint;
+    if (data.authorization_details)
+      params.authorization_details = JSON.stringify(
+        data.authorization_details,
+      );
+    if (data.requested_expiry)
+      params.requested_expiry = String(data.requested_expiry);
+    try {
+      const { status, body } = await this.cibaPost(
+        '/oauth/bc-authorize',
+        params,
+      );
+      if (status !== 200) return this.errorResponse(body);
+      return this.okResponse(body);
+    } catch (err) {
+      return this.errorResponse(err);
+    }
+  };
+
+  /**
+   * Poll once for a CIBA request's result. `pending` and `slow_down` mean
+   * poll again (after interval, or interval + 5 seconds for `slow_down`).
+   */
+  pollApproval = async (
+    data: Types.ApprovalCredentials & { auth_req_id: string },
+  ): Promise<Types.ApiResponse<Types.ApprovalPollResult>> => {
+    try {
+      const { status, body } = await this.cibaPost('/oauth/token', {
+        ...this.cibaCredentials(data),
+        grant_type: GRANT_TYPE_CIBA,
+        auth_req_id: data.auth_req_id,
+      });
+      if (status === 200)
+        return this.okResponse({ status: 'approved', tokens: body });
+      const outcome: Record<string, Types.ApprovalStatus> = {
+        authorization_pending: 'pending',
+        slow_down: 'slow_down',
+        access_denied: 'denied',
+        expired_token: 'expired',
+      };
+      const mapped = outcome[body.error];
+      if (mapped) return this.okResponse({ status: mapped });
+      return this.errorResponse(body);
+    } catch (err) {
+      return this.errorResponse(err);
+    }
+  };
+
+  /**
+   * Ask a user to approve one action and wait for the answer: requests the
+   * approval, then polls at the server's interval (adding 5 seconds on
+   * slow_down) until it is approved, denied or expired. Resolves with the
+   * tokens on approval; denial, expiry and abort are errors.
+   */
+  requireApproval = async (
+    data: Types.ApprovalRequest,
+    options: Types.RequireApprovalOptions = {},
+  ): Promise<Types.ApiResponse<Types.ApprovalTokens>> => {
+    const started = await this.requestApproval(data);
+    if (!started.data) return this.errorResponse(started.errors);
+    options.onRequested?.(started.data);
+    let interval = started.data.interval || 5;
+    const deadline = Date.now() + (started.data.expires_in + interval) * 1000;
+    const credentials = this.cibaCredentials(data);
+    const wait = (seconds: number) =>
+      new Promise<boolean>((resolve) => {
+        if (options.signal?.aborted) return resolve(false);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve(false);
+        };
+        const timer = setTimeout(() => {
+          options.signal?.removeEventListener('abort', onAbort);
+          resolve(true);
+        }, seconds * 1000);
+        options.signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    while (Date.now() < deadline) {
+      if (!(await wait(interval)))
+        return this.errorResponse([new Error('Approval wait aborted')]);
+      const polled = await this.pollApproval({
+        ...credentials,
+        auth_req_id: started.data.auth_req_id,
+      });
+      if (!polled.data) return this.errorResponse(polled.errors);
+      const { status } = polled.data;
+      if (status === 'approved') return this.okResponse(polled.data.tokens);
+      if (status === 'denied')
+        return this.errorResponse([new Error('The user denied the request')]);
+      if (status === 'expired')
+        return this.errorResponse([new Error('The request expired')]);
+      if (status === 'slow_down') interval += 5;
+    }
+    return this.errorResponse([new Error('The request expired')]);
   };
 
   login = async (
