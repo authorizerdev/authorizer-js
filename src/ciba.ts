@@ -2,6 +2,10 @@
 // (Authorizer 2.5.0+). Dependency-free: verify the JWT's signature, iss and
 // exp with your usual JWT library against Authorizer's JWKS first, then pass
 // the verified claims here to check they authorize THIS action.
+//
+// An approval token stays valid for its lifetime (5 minutes). To make the
+// action happen once, record claims.ciba.req (or jti) until exp and refuse a
+// token you have already acted on.
 
 export interface ExpectedApprovedAction {
   // Your API's resource URL — must equal the token's aud.
@@ -49,7 +53,7 @@ export async function checkApprovedAction(
   expected: ExpectedApprovedAction,
 ): Promise<ApprovedActionCheck> {
   const ciba = claims.ciba as Record<string, unknown> | undefined;
-  if (!ciba || typeof ciba !== 'object')
+  if (!ciba || typeof ciba !== 'object' || Array.isArray(ciba))
     return { ok: false, reason: 'not a CIBA approval token' };
   const aud = claims.aud;
   const audOK = Array.isArray(aud)
@@ -60,6 +64,13 @@ export async function checkApprovedAction(
   if (!act || act.sub !== expected.agent)
     return { ok: false, reason: 'act.sub is not the expected agent' };
   const details = claims.authorization_details;
+  // A matcher means "this operation needs approved details": a token approved
+  // without any (binding message only) must not pass it.
+  if (details === undefined && expected.matchesAuthorizationDetails)
+    return {
+      ok: false,
+      reason: 'the token carries no authorization_details to match',
+    };
   if (details !== undefined) {
     if (!Array.isArray(details))
       return { ok: false, reason: 'authorization_details is malformed' };

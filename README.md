@@ -181,6 +181,25 @@ const { data } = await authRef.listPermissions({
 
 **Time-limited grants (Authorizer 2.4.10+)** — the admin client can attach an OpenFGA condition to a tuple, and the server's clock decides when it expires. `fgaReadTuples` returns each tuple's `condition`; against servers older than 2.4.10 its GraphQL query fails, so use 2.4.10 or newer.
 
+**Human approval for agent actions (Authorizer 2.5.0+, server-side only)** — an agent's service account asks a user to approve one action and gets a 5-minute token bound to it (OpenID CIBA):
+
+```ts
+const agent = new Authorizer({ authorizerURL, redirectURL, clientID: AGENT_CLIENT_ID });
+const { data, errors } = await agent.requireApproval({
+  client_secret: AGENT_CLIENT_SECRET,
+  scope: 'openid payments:write',
+  login_hint: userID,
+  binding_message: 'Pay $40 to Acme Corp',
+  resource: 'https://api.example.com/payments',
+  authorization_details: [{ type: 'payment_initiation', amount: 40, currency: 'USD' }],
+});
+// errors[0].code is the OAuth error: access_denied, expired_token, invalid_target, ...
+```
+
+At your API, after verifying the JWT, `checkApprovedAction(claims, { resource, agent, matchesAuthorizationDetails })` checks it is a CIBA approval for this API, from that agent, covering this operation. The token is valid for 5 minutes: record `claims.ciba.req` until `exp` if the action must happen once. Guide: https://docs.authorizer.dev/enterprise/ciba
+
+**Compatibility:** the admin client methods (`createClient`, `updateClient`, `client`, `clients`, `rotateClientSecret`) now read `backchannel_token_delivery_mode`, so over GraphQL they need Authorizer 2.5.0 or newer.
+
 ```js
 await admin.fgaWriteTuples({
   tuples: [{

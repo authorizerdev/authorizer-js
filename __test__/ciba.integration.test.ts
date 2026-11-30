@@ -4,8 +4,8 @@
 // the admin opt-in field over both protocols, the backchannel request and the
 // poll states.
 //
-// Runs only when AUTHORIZER_IMAGE names a CIBA-capable server; the pinned
-// default image predates CIBA. Remove the guard once the default is 2.5.0+.
+// Opt-in with AUTHORIZER_TEST_CIBA=1 and an AUTHORIZER_IMAGE that has CIBA:
+// CI's pinned image predates it. Remove the guard once the default is 2.5.0+.
 import { randomUUID } from 'node:crypto';
 import {
   GenericContainer,
@@ -17,7 +17,10 @@ import { Authorizer, AuthorizerAdmin, Protocol } from '../lib';
 
 jest.setTimeout(1200000);
 
-const describeIfCiba = process.env.AUTHORIZER_IMAGE ? describe : describe.skip;
+const describeIfCiba =
+  process.env.AUTHORIZER_TEST_CIBA === '1' && process.env.AUTHORIZER_IMAGE
+    ? describe
+    : describe.skip;
 
 describeIfCiba('Integration Tests - CIBA', () => {
   let container: StartedTestContainer | undefined;

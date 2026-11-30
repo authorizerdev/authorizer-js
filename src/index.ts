@@ -552,14 +552,32 @@ export class Authorizer {
     });
     const text = await res.text();
     let body: Record<string, any> = {};
+    let parsed = false;
     if (text) {
       try {
         body = JSON.parse(text);
+        parsed = body !== null && typeof body === 'object';
       } catch {
-        body = { error: `HTTP ${res.status}` };
+        parsed = false;
       }
     }
+    // A body that is not a JSON object (a proxy error page, a 404 when CIBA
+    // is off) is never a success.
+    if (!parsed) return { status: 0, body: { error: `HTTP ${res.status}` } };
     return { status: res.status, body };
+  };
+
+  // cibaError keeps the OAuth error code (e.g. "access_denied",
+  // "invalid_target") on the SDK error, so callers need not parse messages.
+  private cibaError = (
+    code: string | undefined,
+    message?: string,
+  ): Types.AuthorizerSDKError => {
+    const err: Types.AuthorizerSDKError = new Error(
+      message || code || 'CIBA request failed',
+    );
+    if (code) err.code = code;
+    return err;
   };
 
   private cibaCredentials = (
@@ -604,7 +622,10 @@ export class Authorizer {
         '/oauth/bc-authorize',
         params,
       );
-      if (status !== 200) return this.errorResponse(body);
+      if (status !== 200 || typeof body.auth_req_id !== 'string')
+        return this.errorResponse([
+          this.cibaError(body.error, body.error_description),
+        ]);
       return this.okResponse(body);
     } catch (err) {
       return this.errorResponse(err);
@@ -624,7 +645,7 @@ export class Authorizer {
         grant_type: GRANT_TYPE_CIBA,
         auth_req_id: data.auth_req_id,
       });
-      if (status === 200)
+      if (status === 200 && typeof body.access_token === 'string')
         return this.okResponse({ status: 'approved', tokens: body });
       const outcome: Record<string, Types.ApprovalStatus> = {
         authorization_pending: 'pending',
@@ -634,7 +655,9 @@ export class Authorizer {
       };
       const mapped = outcome[body.error];
       if (mapped) return this.okResponse({ status: mapped });
-      return this.errorResponse(body);
+      return this.errorResponse([
+        this.cibaError(body.error, body.error_description),
+      ]);
     } catch (err) {
       return this.errorResponse(err);
     }
@@ -650,6 +673,8 @@ export class Authorizer {
     data: Types.ApprovalRequest,
     options: Types.RequireApprovalOptions = {},
   ): Promise<Types.ApiResponse<Types.ApprovalTokens>> => {
+    if (options.signal?.aborted)
+      return this.errorResponse([this.cibaError('aborted', 'Approval wait aborted')]);
     const started = await this.requestApproval(data);
     if (!started.data) return this.errorResponse(started.errors);
     options.onRequested?.(started.data);
@@ -671,7 +696,9 @@ export class Authorizer {
       });
     while (Date.now() < deadline) {
       if (!(await wait(interval)))
-        return this.errorResponse([new Error('Approval wait aborted')]);
+        return this.errorResponse([
+          this.cibaError('aborted', 'Approval wait aborted'),
+        ]);
       const polled = await this.pollApproval({
         ...credentials,
         auth_req_id: started.data.auth_req_id,
@@ -679,13 +706,20 @@ export class Authorizer {
       if (!polled.data) return this.errorResponse(polled.errors);
       const { status } = polled.data;
       if (status === 'approved') return this.okResponse(polled.data.tokens);
+      // access_denied also covers a user revoked after approving.
       if (status === 'denied')
-        return this.errorResponse([new Error('The user denied the request')]);
+        return this.errorResponse([
+          this.cibaError('access_denied', 'The request was denied'),
+        ]);
       if (status === 'expired')
-        return this.errorResponse([new Error('The request expired')]);
+        return this.errorResponse([
+          this.cibaError('expired_token', 'The request expired'),
+        ]);
       if (status === 'slow_down') interval += 5;
     }
-    return this.errorResponse([new Error('The request expired')]);
+    return this.errorResponse([
+      this.cibaError('expired_token', 'The request expired'),
+    ]);
   };
 
   login = async (

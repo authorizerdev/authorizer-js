@@ -79,6 +79,18 @@ describe('requestApproval', () => {
     );
     const res = await authorizer.requestApproval(approval);
     expect(res.errors[0].message).toBe('too long');
+    expect(res.errors[0].code).toBe('invalid_binding_message');
+  });
+
+  it('treats a non-JSON response as an error, never a success', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => '<html>proxy</html>',
+    });
+    const res = await authorizer.requestApproval(approval);
+    expect(res.data).toBeUndefined();
+    expect(res.errors).toHaveLength(1);
   });
 });
 
@@ -111,6 +123,7 @@ describe('pollApproval', () => {
     respond({ error: 'invalid_grant', error_description: 'used' }, 400);
     const bad = await authorizer.pollApproval({ auth_req_id: 'r1' });
     expect(bad.errors[0].message).toBe('used');
+    expect(bad.errors[0].code).toBe('invalid_grant');
   });
 });
 
@@ -144,7 +157,19 @@ describe('requireApproval', () => {
     respond({ error: 'access_denied' }, 400);
     const p = authorizer.requireApproval(approval);
     await jest.advanceTimersByTimeAsync(1000);
-    expect((await p).errors[0].message).toMatch(/denied/);
+    const res = await p;
+    expect(res.errors[0].message).toMatch(/denied/);
+    expect(res.errors[0].code).toBe('access_denied');
+  });
+
+  it('does not send a request when already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const res = await authorizer.requireApproval(approval, {
+      signal: controller.signal,
+    });
+    expect(res.errors[0].code).toBe('aborted');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('stops when aborted', async () => {
@@ -195,6 +220,24 @@ describe('checkApprovedAction', () => {
     ['a different message', { ...claims, ciba: { msg: 'x' } }],
   ])('refuses %s', async (_name, c) => {
     expect((await checkApprovedAction(c, expected)).ok).toBe(false);
+  });
+
+  it('refuses a token without details when the operation needs them', async () => {
+    const noDetails: Record<string, unknown> = { ...claims };
+    delete noDetails.authorization_details;
+    const res = await checkApprovedAction(noDetails, expected);
+    expect(res.ok).toBe(false);
+  });
+
+  it('accepts a token without details when no matcher is given', async () => {
+    const noDetails: Record<string, unknown> = { ...claims };
+    delete noDetails.authorization_details;
+    const res = await checkApprovedAction(noDetails, {
+      resource: expected.resource,
+      agent: expected.agent,
+      bindingMessage: msg,
+    });
+    expect(res.ok).toBe(true);
   });
 
   it('requires a details matcher when the token has details', async () => {
