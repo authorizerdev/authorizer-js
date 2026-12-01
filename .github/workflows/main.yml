@@ -32,4 +32,6 @@ jobs:
       - name: Run integration tests
         run: pnpm test # Make sure this command runs your integration tests
         env:
-          AUTHORIZER_IMAGE: quay.io/authorizer/authorizer:2.4.10
+          AUTHORIZER_IMAGE: quay.io/authorizer/authorizer:2.5.0
+          # 2.5.0 is the first server with CIBA, so the live CIBA test runs too.
+          AUTHORIZER_TEST_CIBA: "1"
