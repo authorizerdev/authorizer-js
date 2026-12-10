@@ -73,6 +73,23 @@ export const isSafeURLScheme = (url: string): boolean => {
   }
 };
 
+// isScriptURL reports whether url resolves to a scheme that runs script when
+// a browser navigates to it (javascript:, data:, vbscript:). Unlike
+// isSafeURLScheme it accepts every other scheme, so native and hybrid app
+// callbacks (myapp://, capacitor://, com.example.app:/) stay usable.
+export const isScriptURL = (url: string): boolean => {
+  try {
+    const { protocol } = new URL(url, 'http://relative.invalid/');
+    return (
+      protocol === 'javascript:' ||
+      protocol === 'data:' ||
+      protocol === 'vbscript:'
+    );
+  } catch {
+    return false;
+  }
+};
+
 export const getCrypto = () => {
   // ie 11.x uses msCrypto
   return hasWindow()

@@ -17,6 +17,7 @@ import {
   sha256,
   trimURL,
   isSafeURLScheme,
+  isScriptURL,
 } from './utils';
 import { toSDKError } from './errors';
 import * as webauthn from './webauthn';
@@ -122,8 +123,11 @@ export class Authorizer {
     this.config.authorizerURL = trimURL(config.authorizerURL);
 
     if (!config.redirectURL?.trim()) throw new Error('Invalid redirectURL');
-    if (!isSafeURLScheme(config.redirectURL.trim()))
-      throw new Error('Invalid redirectURL: only http(s) URLs are supported');
+    // redirectURL is only sent to the server as an encoded redirect_uri, which
+    // the server validates; native and hybrid apps put custom schemes here.
+    // Refuse only schemes that would run script if anything navigated to it.
+    if (isScriptURL(config.redirectURL.trim()))
+      throw new Error('Invalid redirectURL: script URLs are not allowed');
     this.config.redirectURL = trimURL(config.redirectURL);
     this.config.clientID = (config?.clientID || '').trim();
 
