@@ -58,6 +58,21 @@ export const trimURL = (url: string): string => {
   return trimmedData;
 };
 
+// isSafeURLScheme reports whether url is relative or uses http(s). An
+// absolute URL with any other scheme (javascript:, data:, vbscript:, blob:,
+// file:, ...) is refused: the SDK builds navigation targets from these config
+// values, and a script-executing scheme would run on the caller's origin.
+// The URL parser strips the tab/newline/leading-space obfuscations
+// ("java\tscript:") before resolving the scheme, so parsing first covers them.
+export const isSafeURLScheme = (url: string): boolean => {
+  try {
+    const parsed = new URL(url, 'http://relative.invalid/');
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
 export const getCrypto = () => {
   // ie 11.x uses msCrypto
   return hasWindow()

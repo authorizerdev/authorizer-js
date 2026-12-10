@@ -16,6 +16,7 @@ import {
   hasWindow,
   sha256,
   trimURL,
+  isSafeURLScheme,
 } from './utils';
 import { toSDKError } from './errors';
 import * as webauthn from './webauthn';
@@ -115,10 +116,14 @@ export class Authorizer {
 
     this.config = config;
     if (!config.authorizerURL?.trim()) throw new Error('Invalid authorizerURL');
+    if (!isSafeURLScheme(config.authorizerURL.trim()))
+      throw new Error('Invalid authorizerURL: only http(s) URLs are supported');
 
     this.config.authorizerURL = trimURL(config.authorizerURL);
 
     if (!config.redirectURL?.trim()) throw new Error('Invalid redirectURL');
+    if (!isSafeURLScheme(config.redirectURL.trim()))
+      throw new Error('Invalid redirectURL: only http(s) URLs are supported');
     this.config.redirectURL = trimURL(config.redirectURL);
     this.config.clientID = (config?.clientID || '').trim();
 
